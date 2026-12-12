@@ -1,6 +1,6 @@
 # GLUE Benchmarks
 
-Reproducible performance and storage benchmarks for `glue-container` (`glue-python`, version `1.0.1`).
+Reproducible performance and storage benchmarks for `glue-container` (`glue-python`, version `1.0.2`).
 
 ## At a Glance
 
@@ -33,6 +33,32 @@ Reproducible performance and storage benchmarks for `glue-container` (`glue-pyth
 | Container size (initial -> after `optimize()`) | `61.92 MiB` -> `54.28 MiB` | `123.85 MiB` -> `108.54 MiB` |
 
 *(Note: standalone `add`/`update`/`delete` calls outside `batch()` issue `os.fsync()` per operation for immediate durability, taking `764.42 s` on `25,000` RAG chunks without `batch()`.)*
+
+## Prerequisite: native FNV-1a library
+
+The timings above were produced with the optional native checksum library. It is **not** shipped prebuilt (`*.so` is git-ignored), so build it first or the benchmarks fall back to pure Python and run roughly 5-12x slower on ingest/read:
+
+```bash
+cd ../glue-python
+gcc -O2 -shared -fPIC -o src/glue_container/_fnv1a64.so src/glue_container/_fnv1a64.c
+```
+
+Each benchmark/report should state which backend was used (`bench_vs_sqlite.py` prints `glue_fnv_backend`).
+
+## GLUE vs SQLite vs loose files (`bench_vs_sqlite.py`)
+
+Same payloads (~2.3 KiB: 800 chars JSON + 384 float32), 50,000 chunks, 10,000 random reads. SQLite: WAL, `synchronous=FULL`, 16 KiB pages (4 KiB pages shown for reference). Measured by a third party in an x86_64 Linux sandbox (Python 3.13, SQLite 3.53.1) where `fsync` is almost free - single-write times therefore reflect CPU/IO volume, not disk latency. Re-run on your own hardware.
+
+| | GLUE (native FNV) | GLUE (pure Python) | SQLite 16 KiB | SQLite 4 KiB | Loose files |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Bulk ingest (one commit) | 0.73 s | 9.0 s | 0.45 s | 0.65 s | 0.91 s |
+| 10,000 random reads | 0.096 s | 1.65 s | 0.077 s | 0.060 s | 0.106 s |
+| Open | 77 ms | 305 ms | 0.8 ms | 1.1 ms | - |
+| Size (raw payload 118 MB) | 124 MB | 124 MB | 138 MB | 207 MB | - |
+| One durable insert, 1,000 objects present | 1.6 ms | - | 0.18 ms | - | - |
+| One durable insert, 10,000 objects present | 7.1 ms | - | 0.07 ms | - | - |
+
+Reading the table honestly: for bulk ingest, random reads and size GLUE is in the same range as SQLite; it is **not** faster. Standalone durable writes are far slower because every commit rewrites the whole Key Store/Index/Free-Space Map (O(number of objects)), and opening loads the whole index into RAM. Use `batch()`.
 
 ## How to Reproduce on Any Machine
 
