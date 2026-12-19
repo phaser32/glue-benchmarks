@@ -28,12 +28,17 @@ def main() -> None:
     ap.add_argument("--reads", type=int, default=10000)
     ap.add_argument("--single-ops", type=int, default=100)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--format", type=int, choices=(1, 2), default=2,
+                    help="GLUE on-disk format: 2 = CRC32 (default, glue-python >= 1.1.0), 1 = legacy FNV-1a")
+    ap.add_argument("--no-native", action="store_true", help="ignore the optional native FNV library")
     ap.add_argument("--src-dir", type=Path, default=DEFAULT_SRC)
     ap.add_argument("--tmp-dir", type=Path, default=None)
     a = ap.parse_args()
     sys.path.insert(0, str(a.src_dir))
     from glue_container import GlueContainer
     from glue_container import container as gc
+    if a.no_native:
+        gc._FNV1A64_C = None
 
     rng = random.Random(a.seed)
     data = [(f"chunk_{i:06d}", json.dumps({"id": i, "text": "x" * 800}).encode() + b"\n" + rng.randbytes(384 * 4))
@@ -43,6 +48,7 @@ def main() -> None:
     T = time.perf_counter
     out: dict[str, object] = {
         "chunks": a.chunks, "raw_payload_mb": round(raw_mb, 1), "sqlite_version": sqlite3.sqlite_version,
+        "glue_format": a.format,
         "glue_fnv_backend": "native (.so)" if getattr(gc, "_FNV1A64_C", None) else "pure-python",
     }
     d = Path(tempfile.mkdtemp(dir=a.tmp_dir))
@@ -50,7 +56,7 @@ def main() -> None:
 
     gp = d / "a.glue"
     t = T()
-    with GlueContainer.create(gp) as c, c.batch():
+    with GlueContainer.create(gp, format_version=a.format) as c, c.batch():
         for k, p in data:
             c.add(k, p)
     out["glue_ingest_s"] = round(T() - t, 3)
@@ -88,7 +94,7 @@ def main() -> None:
     single = {}
     for n in (1000, min(10000, a.chunks)):
         gp = d / f"g{n}.glue"
-        with GlueContainer.create(gp) as c:
+        with GlueContainer.create(gp, format_version=a.format) as c:
             with c.batch():
                 for k, p in data[:n]:
                     c.add(k, p)
